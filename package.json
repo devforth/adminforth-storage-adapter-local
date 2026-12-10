@@ -4,6 +4,9 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -16,11 +19,13 @@
   "license": "MIT",
   "description": "AdminForth storage adapter for the local filesystem.",
   "devDependencies": {
-    "adminforth": "^4.7.3",
-    "semantic-release": "^24.2.1",
+    "adminforth": "^4.28.3",
+    "semantic-release": "^25.0.9",
     "semantic-release-slack-bot": "^4.0.2",
-    "express5": "npm:express@^5.1.0",
-    "vitest": "^3.2.4"
+    "express5": "npm:express@^5.3.0",
+    "vitest": "^5.1.2",
+    "typescript": "^7.0.2",
+    "@types/express": "^5.0.6"
   },
   "repository": {
     "type": "git",
@@ -28,11 +33,7 @@
   },
   "homepage": "https://adminforth.dev/docs/tutorial/Adapters/storage-adapters/#local-storage-adapter",
   "dependencies": {
-    "@types/express": "^4.17.21",
-    "@types/level": "^6.0.3",
-    "express": "^4.21.2",
-    "level": "^10.0.0",
-    "typescript": "^5.8.2"
+    "level": "^10.0.0"
   },
   "peerDependencies": {
     "adminforth": "^4.7.3"
