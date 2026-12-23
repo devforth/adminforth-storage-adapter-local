@@ -96,6 +96,16 @@ describe('upload URL bound to the size', () => {
 });
 
 describe('file names', () => {
+  it('stores and serves a key with spaces and non-ASCII characters under the same key', async () => {
+    const key = 'photos/Мій звіт 1.png';
+    expect(await upload(key, PNG.length)).toEqual({ status: 200, text: 'File uploaded' });
+
+    expect(fs.existsSync(path.join(folder, key))).toBe(true);
+    expect(await adapter.metadataDb.get(key)).toBeDefined();
+    expect((await fetch(`${baseUrl}${await adapter.getDownloadUrl(key)}`)).status).toBe(200);
+    expect(await adapter.getKeyAsDataURL(encodeURI(await adapter.getDownloadUrl(key)))).toMatch(/^data:image\/png/);
+  });
+
   it('answers 500 for a name the disk can not store instead of crashing the process', async () => {
     expect(await upload(`photos/${'a'.repeat(300)}.png`, PNG.length)).toEqual({ status: 500, text: 'Could not write file: ENAMETOOLONG' });
   });

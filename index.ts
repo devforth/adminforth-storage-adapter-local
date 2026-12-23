@@ -106,7 +106,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       const normalizedUrl = keyOrUrl.startsWith("//") ? `https:${keyOrUrl}` : keyOrUrl;
       const parsedUrl = new URL(normalizedUrl, "http://localhost");
       if (keyOrUrl.startsWith("/") || /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(keyOrUrl) || keyOrUrl.startsWith("//")) {
-        key = parsedUrl.pathname;
+        key = decodeURIComponent(parsedUrl.pathname);
       }
     } catch {
       // Keep raw path when input is a plain storage key.
@@ -279,7 +279,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
     expressInstance.put(`${this.expressBase}/*splat`, async (req: any, res: any) => {
       const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
       const ulr = new URL(fullUrl);
-      const key = ulr.pathname.replace(this.expressBase, '').replace(/^\/+/, ''); // remove base and leading slashes
+      const key = decodeURIComponent(ulr.pathname).replace(this.expressBase, '').replace(/^\/+/, ''); // remove base and leading slashes
 
       // get content type from headers
       const contentType = req.headers["content-type"] as string;
