@@ -21,7 +21,8 @@ let server: ReturnType<ReturnType<typeof express>['listen']>;
 let scheduler: () => void;
 
 beforeAll(async () => {
-  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'af-local-adapter-'));
+  // a hidden folder: files have to be served from it too
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), '.af-local-adapter-'));
   const app = express();
   (globalThis as any).adminforth = { express: { expressApp: app }, config: { baseUrl: '' } };
   vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void) => {
@@ -91,6 +92,12 @@ describe('upload URL bound to the size', () => {
     const { uploadUrl } = await adapter.getUploadSignedUrl(newKey(), 'image/png', 600, PNG.length);
 
     expect(await put(uploadUrl, PNG, 'text/html')).toEqual({ status: 403, text: 'Invalid signature' });
+  });
+});
+
+describe('file names', () => {
+  it('answers 500 for a name the disk can not store instead of crashing the process', async () => {
+    expect(await upload(`photos/${'a'.repeat(300)}.png`, PNG.length)).toEqual({ status: 500, text: 'Could not write file: ENAMETOOLONG' });
   });
 });
 
@@ -178,6 +185,17 @@ describe('deleteExpiredCandidates', () => {
 
     expect(await state(expired)).toEqual({ file: false, metadata: false, candidate: false });
     expect(await state(fresh)).toEqual({ file: true, metadata: true, candidate: true });
+  });
+
+  it('keeps a file saved while the cleanup runs', async () => {
+    const key = await storedFile(1000);
+    const keys = await adapter.candidatesForDeletionDb.keys().all();
+    vi.spyOn(adapter.candidatesForDeletionDb, 'keys').mockReturnValueOnce({ all: async () => keys } as any);
+    await adapter.markKeyForNotDeletion(key);
+
+    await adapter.deleteExpiredCandidates();
+
+    expect(await state(key)).toEqual({ file: true, metadata: true, candidate: false });
   });
 
   it('drops the records of a file removed by hand and does not fail on the next run', async () => {

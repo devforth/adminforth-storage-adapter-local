@@ -334,7 +334,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       }
       // write file to disk
       const writeStream = createWriteStream(filePath);
-      req.pipe(writeStream);
+      req.pipe(writeStream).on("error", (e) => res.status(500).send(`Could not write file: ${e.code}`));
       writeStream.on("finish", async () => {
         // write metadata to db, it has to be there before marking the file for deletion
         try {
@@ -397,6 +397,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       res.sendFile(
         filePath, 
         {
+          dotfiles: "allow",
           headers: {
             "Content-Type": metadataParsed.contentType,
             "X-Content-Type-Options": "nosniff",
@@ -477,7 +478,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
     const keys = await this.candidatesForDeletionDb.keys().all();
     for (const key of keys) {
       const markedAt = await this.candidatesForDeletionDb.get(key);
-      if (now - +markedAt <= 24 * 60 * 60 * 1000) {
+      if (markedAt === undefined || now - +markedAt <= 24 * 60 * 60 * 1000) {
         continue;
       }
       // every key is handled on its own, so one broken file doesn't stop the others
