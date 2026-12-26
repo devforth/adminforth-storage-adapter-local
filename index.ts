@@ -274,6 +274,8 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
 
     }
     
+    // e.g. the generate-models command
+    if (!expressInstance) return afLogger.warn(`Files of ${this.options.fileSystemFolder} are not served: admin.express.serve() was not called before admin.discoverDatabases() finished`);
 
     // add express PUT endpoint for uploading files
     expressInstance.put(`${this.expressBase}/*splat`, async (req: any, res: any) => {
