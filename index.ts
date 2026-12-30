@@ -392,7 +392,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
         throw new Error(`Could not read metadata for ${key} from db: ${e}`);
       });
       if (!metadata) {
-        return res.status(404).send(`Metadata for ${key} not found`);
+        return res.status(404).send("Metadata not found");
       }
       const metadataParsed = JSON.parse(metadata);
       // send file to client
@@ -452,7 +452,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
         throw new Error(`Could not read metadata for ${key} from db: ${e}`);
       });
       if (!metadata) {
-        return res.status(404).send(`Metadata for ${key} not found`);
+        return res.status(404).send("Metadata not found");
       }
       const metadataParsed = JSON.parse(metadata);
       res.setHeader("Content-Type", metadataParsed.contentType);

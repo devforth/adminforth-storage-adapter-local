@@ -123,6 +123,18 @@ describe('serving files', () => {
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     }
   });
+
+  it('does not put the key from the URL into the page, a link could run a script in the admin panel with it', async () => {
+    const key = newKey();
+    await upload(key, PNG.length);
+
+    // the path leads to an existing file, but the key is not the one it was saved under
+    const crafted = encodeURIComponent(`<img src=x onerror=alert(1)>/../${key}`);
+    const response = await fetch(`${baseUrl}${adapter.expressBase}/${crafted}`);
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('Metadata not found');
+  });
 });
 
 describe('getKeyAsDataURL', () => {
