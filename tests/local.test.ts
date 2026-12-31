@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import type { AddressInfo } from 'net';
+import { Level } from 'level';
 // the adapter gets the express app from AdminForth core, which runs express 5
 import express from 'express5';
 
@@ -106,8 +108,62 @@ describe('file names', () => {
     expect(await adapter.getKeyAsDataURL(encodeURI(await adapter.getDownloadUrl(key)))).toMatch(/^data:image\/png/);
   });
 
+  it.each(['50% off.png', 'q?.png', 'C# x.png', 'p%20q.png', 'a\\b.png'])('stores and serves %j under the same key', async (name) => {
+    const key = `photos/${name}`;
+    const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
+    adapter.options.mode = 'private';
+    try {
+      expect(await upload(key, PNG.length)).toEqual({ status: 200, text: 'File uploaded' });
+      expect(fs.existsSync(path.join(folder, key))).toBe(true);
+      for (const mode of ['private', 'public']) {
+        adapter.options.mode = mode;
+        const url = await adapter.getDownloadUrl(key);
+        expect((await fetch(`${baseUrl}${url}`)).status).toBe(200);
+        expect(await adapter.getKeyAsDataURL(url)).toBe(dataUrl);
+        expect(await adapter.getKeyAsDataURL(key)).toBe(dataUrl);
+      }
+    } finally {
+      adapter.options.mode = 'public';
+    }
+  });
+
   it('answers 500 for a name the disk can not store instead of crashing the process', async () => {
     expect(await upload(`photos/${'a'.repeat(300)}.png`, PNG.length)).toEqual({ status: 500, text: 'Could not write file: ENAMETOOLONG' });
+  });
+});
+
+describe('interrupted upload', () => {
+  it('leaves no partial file, so a retry with the same URL works', async () => {
+    const key = newKey();
+    const { uploadUrl } = await adapter.getUploadSignedUrl(key, 'image/png', 600, PNG.length);
+    const request = http.request(`${baseUrl}${uploadUrl}`, { method: 'PUT', headers: { 'Content-Type': 'image/png', 'Content-Length': PNG.length } });
+    request.on('error', () => {});
+    request.write(PNG.subarray(0, 10));
+    await vi.waitFor(() => expect(fs.statSync(path.join(folder, key)).size).toBe(10));
+    request.destroy();
+
+    await vi.waitFor(() => expect(fs.existsSync(path.join(folder, key))).toBe(false));
+    expect(await put(uploadUrl, PNG)).toEqual({ status: 200, text: 'File uploaded' });
+  });
+});
+
+describe('folder held by another process', () => {
+  it('works again without a restart when the other process is gone, and a failed upload can be repeated', async () => {
+    const stored = newKey();
+    await upload(stored, PNG.length);
+    await adapter.metadataDb.close();
+    const otherProcess = new Level(path.join(folder, 'test', 'metadata'));
+    await otherProcess.open();
+
+    const { uploadUrl } = await adapter.getUploadSignedUrl(newKey(), 'image/png', 600, PNG.length);
+    expect(await put(uploadUrl, PNG)).toEqual({ status: 500, text: 'Could not write metadata' });
+    expect(await put(uploadUrl, PNG)).toEqual({ status: 500, text: 'Could not write metadata' });
+
+    await otherProcess.close();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    expect(await put(uploadUrl, PNG)).toEqual({ status: 200, text: 'File uploaded' });
+    expect((await fetch(`${baseUrl}${await adapter.getDownloadUrl(stored)}`)).status).toBe(200);
+    clock.mockRestore();
   });
 });
 

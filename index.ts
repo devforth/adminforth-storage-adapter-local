@@ -25,14 +25,32 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
   private expressBase: string;
   private adminforthSlashedPrefix: string; // slashed prefix of the base URL
 
-  private metadataDb: Level;
-  private candidatesForDeletionDb: Level;
+  private stores: { metadata: Level; candidatesForDeletion: Level };
+  private lastOpenTry = new Map<Level, number>();
 
   constructor(options: StorageLocalFilesystemOptions) {
     this.options = options;
     if (!this.options.mode) {
       this.options.mode = "private";
     }
+  }
+
+  private get metadataDb(): Level {
+    return this.reopenIfClosed(this.stores.metadata);
+  }
+
+  private get candidatesForDeletionDb(): Level {
+    return this.reopenIfClosed(this.stores.candidatesForDeletion);
+  }
+
+  // a store can be open in one process only, so it stays closed when the app starts while its old version still runs.
+  // One try in 5 seconds at most: the level package does not free the memory of a failed one
+  private reopenIfClosed(db: Level): Level {
+    if (db.status === 'closed' && Date.now() - (this.lastOpenTry.get(db) ?? 0) > 5000) {
+      this.lastOpenTry.set(db, Date.now());
+      db.open().catch(() => {}); // the next call to the store waits for it and throws when it fails
+    }
+    return db;
   }
 
   presignUrl(urlPath: string, expiresIn: number, payload: Record<string, string> = {}): string {
@@ -43,7 +61,12 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       expires: expires.toString(),
       signature: this.sign(urlPath, expires, payload),
     });
-    return `${urlPath}?${params.toString()}`;
+    return `${this.encodeUrlPath(urlPath)}?${params.toString()}`;
+  }
+
+  // only the characters which change the meaning of a URL: the other addresses stay as they were
+  encodeUrlPath(urlPath: string): string {
+    return urlPath.replace(/[%?#\\]/g, (char) => encodeURIComponent(char));
   }
 
   sign(urlPath: string, expires: number, payload: Record<string, string> = {}): string {
@@ -162,7 +185,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
   async getDownloadUrl(key: string, _expiresIn = 3600): Promise<string> {
     const urlPath = `${this.expressBase}/${key}`;
     if (this.options.mode === "public") {
-      return urlPath;
+      return this.encodeUrlPath(urlPath);
     } else {
       return this.presignUrl(urlPath, _expiresIn);
     }
@@ -249,11 +272,14 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       throw new Error(`fileSystemFolder folder ${this.options.fileSystemFolder} is not readable: ${e}`);
     }
 
-    this.metadataDb = new Level(path.join(this.options.fileSystemFolder, userUniqueIntanceId, 'metadata'));
+    this.stores = {
+      metadata: new Level(path.join(this.options.fileSystemFolder, userUniqueIntanceId, 'metadata')),
+      candidatesForDeletion: new Level(path.join(this.options.fileSystemFolder, userUniqueIntanceId, 'candidatesForDeletion')),
+    };
+    this.stores.metadata.open().catch((e) => {
+      afLogger.error(`Files in ${this.options.fileSystemFolder} can not be uploaded or opened until their metadata store opens. Only one process can use this folder at a time: ${e.cause ?? e}`);
+    });
 
-    this.candidatesForDeletionDb = new Level(path.join(this.options.fileSystemFolder, userUniqueIntanceId, 'candidatesForDeletion'));
-
-    // AdminForth core runs on express 4 or 5, but this adapter's *splat routes need the host app's express 5
     //@ts-ignore
     const expressInstance: Express = global.adminforth.express.expressApp;
     const prefix = global.adminforth.config.baseUrl || '/';
@@ -277,8 +303,18 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
     // e.g. the generate-models command
     if (!expressInstance) return afLogger.warn(`Files of ${this.options.fileSystemFolder} are not served: admin.express.serve() was not called before admin.discoverDatabases() finished`);
 
+    const isExpress4 = "lazyrouter" in expressInstance;
+    const addRoute = (method: "put" | "get" | "head", handler: (req: any, res: any) => Promise<any>) => {
+      expressInstance[method](`${this.expressBase}/${isExpress4 ? "*" : "*splat"}`, (req: any, res: any, next: any) => {
+        if (isExpress4) {
+          req.params.splat = req.params[0];
+        }
+        handler(req, res).catch(next); // express 4 does not catch errors of async handlers
+      });
+    };
+
     // add express PUT endpoint for uploading files
-    expressInstance.put(`${this.expressBase}/*splat`, async (req: any, res: any) => {
+    addRoute("put", async (req: any, res: any) => {
       const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
       const ulr = new URL(fullUrl);
       const key = decodeURIComponent(ulr.pathname).replace(this.expressBase, '').replace(/^\/+/, ''); // remove base and leading slashes
@@ -334,9 +370,26 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
       } catch (e) {
         return res.status(500).send(`Could not create folder ${folderPath}: ${e}`);
       }
+      // the client can be gone by now, then the close event below never comes
+      if (req.destroyed && !req.readableEnded) return;
       // write file to disk
-      const writeStream = createWriteStream(filePath);
-      req.pipe(writeStream).on("error", (e) => res.status(500).send(`Could not write file: ${e.code}`));
+      const writeStream = createWriteStream(filePath, { flags: "wx" });
+      req.pipe(writeStream).on("error", async (e: any) => {
+        // read the rest of the body, or the client gets the answer only after a timeout
+        req.resume();
+        // Node joins both errors when the client leaves while the file is opened
+        if (e.code === "EEXIST" || e.errors?.some((x: any) => x.code === "EEXIST")) {
+          return res.status(409).send("File already exists");
+        }
+        // a partial file would answer 409 to a retry and has no metadata, so the cleanup never finds it
+        await fs.rm(filePath, { force: true }).catch(() => {});
+        res.status(500).send(`Could not write file: ${e.code}`);
+      });
+      req.on("close", () => {
+        if (!req.readableEnded) {
+          writeStream.destroy(new Error("Upload was interrupted"));
+        }
+      });
       writeStream.on("finish", async () => {
         // write metadata to db, it has to be there before marking the file for deletion
         try {
@@ -350,6 +403,8 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
           );
         } catch (e) {
           afLogger.error(`Could not write metadata to db: ${e}`);
+          // without metadata the file can not be opened, and it would answer 409 to the next try
+          await fs.rm(filePath, { force: true }).catch(() => {});
           return res.status(500).send("Could not write metadata");
         }
 
@@ -365,7 +420,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
     });
 
     // add express GET endpoint for downloading files
-    expressInstance.get(`${this.expressBase}/*splat`, async (req: any, res: any) => {
+    addRoute("get", async (req: any, res: any) => {
       const key = [].concat(req.params.splat ?? []).join('/'); // express5 named wildcard: req.params.splat is an array of path segments
       const filePath = path.resolve(this.options.fileSystemFolder, key);
 
@@ -425,7 +480,7 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
 
 
     // add HEAD endpoint for returning file metadata
-    expressInstance.head(`${this.expressBase}/*splat`, async (req: any, res: any) => {
+    addRoute("head", async (req: any, res: any) => {
       const key = [].concat(req.params.splat ?? []).join('/'); // express5 named wildcard: req.params.splat is an array of path segments
       const filePath = path.resolve(this.options.fileSystemFolder, key);
 
@@ -511,9 +566,9 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
     // Express 5 removed app._router; the router is exposed as app.router (Express 4 keeps _router).
     const stack = (expressInstance._router ?? expressInstance.router).stack;
     const adpaterListnerLayer = stack.pop(); // route is last, just pop it
-    // find route with ${this.adminforthSlashedPrefix}assets/*splat
+    // find the assets route of adminforth: assets/*splat on express 5, assets/* on express 4
     const wildcardIndex = stack.findIndex((layer) => {
-      return layer.route && layer.route.path === `${this.adminforthSlashedPrefix}assets/*splat`;
+      return layer.route && [`${this.adminforthSlashedPrefix}assets/*splat`, `${this.adminforthSlashedPrefix}assets/*`].includes(layer.route.path);
     });
     if (wildcardIndex === -1) {
       // if not found, just push it to the end, e.g. if discover databse and this method executed before 
@@ -558,10 +613,11 @@ export default class AdminForthStorageAdapterLocalFilesystem implements StorageA
    */
    async getKeyAsDataURL(key: string): Promise<string> {
     const parsed = this.parseKeyWithQuery(key);
-    const isPlainKey = parsed.key === key;
-    key = parsed.key;
+    // the name of a stored file can contain "?" too
+    const isPlainKey = parsed.key === key || await this.metadataDb.get(key) !== undefined;
 
     if (!isPlainKey) {
+      key = parsed.key;
       const presignedAccess = this.verifyPresignedAccess(key, parsed.query);
       if (presignedAccess.ok === false) {
         throw new Error(presignedAccess.message);
